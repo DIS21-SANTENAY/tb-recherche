@@ -9,7 +9,18 @@ namespace TBRecherche.Core;
 public sealed record IndexProgress(string Phase, int FilesDone, int FilesTotal, long BytesDone, long BytesTotal, long Messages);
 
 public sealed record IndexResult(int FilesSeen, int FilesChanged, int FilesRemoved, long MessagesAdded,
-    long MessagesRemoved, TimeSpan Elapsed, List<string> Warnings);
+    long MessagesRemoved, TimeSpan Elapsed, List<string> Warnings)
+{
+    /// <summary>Messages recalés (dossier compacté) sans être réanalysés.</summary>
+    public long MessagesMoved { get; init; }
+    /// <summary>Dossiers recalés plutôt que relus entièrement.</summary>
+    public int FilesRemapped { get; init; }
+
+    /// <summary>Résumé d'une ligne pour le journal.</summary>
+    public string Summary =>
+        $"{FilesChanged} dossier(s) relu(s) dont {FilesRemapped} recalé(s), +{MessagesAdded} / -{MessagesRemoved} messages, " +
+        $"{MessagesMoved} recalé(s), {Elapsed.TotalSeconds:0.0} s" + (Warnings.Count > 0 ? $", {Warnings.Count} avertissement(s)" : "");
+}
 
 /// <summary>
 /// Indexation incrémentale :
@@ -29,10 +40,13 @@ public static class Indexer
         public string Head = "";
         public long StartOffset;                 // -1 = pas de lecture des messages
         public List<(long Id, long Offset)>? FlagScan;
+        /// <summary>Dossier compacté ou réécrit : messages déjà indexés, par clé, à recaler sans les réanalyser.</summary>
+        public Dictionary<string, Queue<long>>? Remap;
     }
 
     sealed record MsgItem(long FileId, MessageRecord Rec);
     sealed record ExpungedItem(List<long> Ids);
+    sealed record MoveItem(long Id, long Offset);
     sealed record DoneItem(long FileId, long Size, long Mtime, string Head, long? ResumeOffset, string? ResumeSig);
 
     static readonly object Lock = new();
@@ -166,9 +180,11 @@ public static class Indexer
                 }
                 else
                 {
-                    msgRemoved += CountFrom(db, row.Id, 0);
-                    db.DeleteMessages(row.Id);
+                    // Compactage ou réécriture par Thunderbird (Proton Bridge, Gmail...) : le contenu des
+                    // messages n'a pas changé, seulement leur position. On les recale au lieu de tout
+                    // réanalyser (texte des pièces jointes compris), ce qui ressemblait à une reconstruction.
                     job.StartOffset = 0;
+                    job.Remap = LoadKeys(db, row.Id);
                 }
                 jobs.Add(job);
             }
@@ -187,7 +203,7 @@ public static class Indexer
         long bytesDone = 0, msgCount = 0;
         int filesDone = 0;
         var queue = new BlockingCollection<object>(4000);
-        long added = 0, expunged = 0;
+        long added = 0, expunged = 0, moved = 0;
 
         var writer = Task.Run(() =>
         {
@@ -198,8 +214,9 @@ public static class Indexer
                 VALUES($f,$o,$d,$s,$r,$sub,$mid,$a,$an,$sn) RETURNING id
                 """);
             using var insFts = wdb.Cmd("INSERT INTO fts(rowid,subject,sender,recipients,body,attachments,attachtext) VALUES($id,$sub,$s,$r,$b,$an,$at)");
+            using var mov = wdb.Cmd("UPDATE messages SET offset=$o WHERE id=$id");
             using var upd = wdb.Cmd("UPDATE files SET size=$sz, mtime=$mt, head=$h, resume_offset=COALESCE($ro,resume_offset), resume_msgid=COALESCE($rs,resume_msgid) WHERE id=$id");
-            foreach (var c in new[] { insMsg, insFts, upd }) c.Transaction = tx;
+            foreach (var c in new[] { insMsg, insFts, upd, mov }) c.Transaction = tx;
             int ops = 0;
             var sinceCommit = Stopwatch.StartNew();
 
@@ -232,6 +249,11 @@ public static class Indexer
                         }
                         expunged += e.Ids.Count;
                         break;
+                    case MoveItem mv:
+                        Set(mov, "$o", mv.Offset); Set(mov, "$id", mv.Id);
+                        mov.ExecuteNonQuery();
+                        moved++;
+                        break;
                     case DoneItem d:
                         Set(upd, "$sz", d.Size); Set(upd, "$mt", d.Mtime); Set(upd, "$h", d.Head);
                         Set(upd, "$ro", d.ResumeOffset); Set(upd, "$rs", d.ResumeSig); Set(upd, "$id", d.FileId);
@@ -243,7 +265,7 @@ public static class Indexer
                 {
                     tx.Commit();
                     tx = wdb.Conn.BeginTransaction();
-                    foreach (var c in new[] { insMsg, insFts, upd }) c.Transaction = tx;
+                    foreach (var c in new[] { insMsg, insFts, upd, mov }) c.Transaction = tx;
                     ops = 0;
                     sinceCommit.Restart();
                 }
@@ -287,7 +309,11 @@ public static class Indexer
         }
         Report();
 
-        return new IndexResult(files.Count, jobs.Count, removed, added, msgRemoved + expunged, sw.Elapsed, warnings);
+        return new IndexResult(files.Count, jobs.Count, removed, added, msgRemoved + expunged, sw.Elapsed, warnings)
+        {
+            MessagesMoved = moved,
+            FilesRemapped = jobs.Count(j => j.Remap != null),
+        };
     }
 
     static void ProcessJob(Job job, BlockingCollection<object> queue, CancellationToken ct, Action<long, long> tick)
@@ -309,6 +335,46 @@ public static class Indexer
             if (!MessageExtract.IsExpunged(msg))
                 queue.Add(new MsgItem(job.FileId, MessageExtract.ToRecord(msg, 0, ct: ct)), ct);
             tick(job.Size, 1);
+        }
+        else if (job.StartOffset >= 0 && job.Remap != null)
+        {
+            var slices = MboxReader.Scan(path, 0, ct);
+            var remap = job.Remap;
+            Parallel.ForEach(slices,
+                new ParallelOptions { MaxDegreeOfParallelism = slices.Count > 200 ? 4 : 1, CancellationToken = ct },
+                () => MailStore.OpenShared(path),
+                (s, _, fs) =>
+                {
+                    try
+                    {
+                        var head = MboxReader.ParseHeaders(fs, s, ct);
+                        if (!MessageExtract.IsExpunged(head))
+                        {
+                            long known = -1;
+                            var key = MessageExtract.MatchKey(head);
+                            lock (remap)
+                                if (remap.TryGetValue(key, out var ids) && ids.Count > 0) known = ids.Dequeue();
+                            if (known >= 0) queue.Add(new MoveItem(known, s.Start), ct);
+                            else
+                            {
+                                var msg = MboxReader.Parse(fs, s, persistent: true, ct);
+                                queue.Add(new MsgItem(job.FileId, MessageExtract.ToRecord(msg, s.Start, ct: ct)), ct);
+                            }
+                        }
+                    }
+                    catch (FormatException) { }
+                    tick(s.End - s.Start, 1);
+                    return fs;
+                },
+                fs => fs.Dispose());
+            // Messages indexés qui n'existent plus dans le fichier (supprimés lors du compactage)
+            var gone = remap.Values.SelectMany(q => q).ToList();
+            if (gone.Count > 0) queue.Add(new ExpungedItem(gone), ct);
+            if (slices.Count > 0)
+            {
+                resumeOffset = slices[^1].Start;
+                resumeSig = SignatureAt(path, slices[^1].Start);
+            }
         }
         else if (job.StartOffset >= 0)
         {
@@ -342,6 +408,20 @@ public static class Indexer
 
     static long CountFrom(IndexDb db, long fileId, long offset) =>
         (long)db.Scalar("SELECT count(*) FROM messages WHERE file_id=$f AND offset>=$o", ("$f", fileId), ("$o", offset))!;
+
+    static Dictionary<string, Queue<long>> LoadKeys(IndexDb db, long fileId)
+    {
+        var d = new Dictionary<string, Queue<long>>(StringComparer.Ordinal);
+        using var c = db.Cmd("SELECT id, msgid, date, subject FROM messages WHERE file_id=$f ORDER BY offset", ("$f", fileId));
+        using var r = c.ExecuteReader();
+        while (r.Read())
+        {
+            var key = MessageExtract.MatchKey(r.IsDBNull(1) ? "" : r.GetString(1), r.GetInt64(2), r.IsDBNull(3) ? "" : r.GetString(3));
+            if (!d.TryGetValue(key, out var q)) d[key] = q = new Queue<long>();
+            q.Enqueue(r.GetInt64(0));
+        }
+        return d;
+    }
 
     static List<(long, long)> LoadOffsets(IndexDb db, long fileId, long before)
     {

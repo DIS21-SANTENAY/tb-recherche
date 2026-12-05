@@ -107,6 +107,9 @@ public sealed class ResultItem
     public string Account => Hit.Account;
     public Brush AccountBrush { get; }
     public string FolderShort { get; }
+    public string CopiesText { get; }
+    public string? CopiesTip { get; }
+    public Visibility CopiesVisibility { get; }
 
     public ResultItem(SearchHit h)
     {
@@ -123,6 +126,10 @@ public sealed class ResultItem
         AccountBrush = Look.ColorFor("compte:" + h.Account);
         var parts = h.Folder.Split('/');
         FolderShort = parts.Length > 2 ? "… / " + string.Join(" / ", parts[^2..]) : string.Join(" / ", parts);
+        var n = h.AlsoIn.Count;
+        CopiesText = n == 1 ? "+1 copie" : $"+{n} copies";
+        CopiesTip = n > 0 ? "Aussi dans : " + string.Join(", ", h.AlsoIn) : null;
+        CopiesVisibility = n > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 }
 

@@ -78,8 +78,12 @@ public static class NativeHost
                         case "accounts":
                         {
                             using var db = IndexDb.OpenRead(dbPath);
-                            var arr = new JsonArray(Search.AccountCounts(db).Select(a => (JsonNode)new JsonObject { ["name"] = a.Name, ["count"] = a.Count }).ToArray());
-                            Send(new JsonObject { ["id"] = id, ["ok"] = true, ["accounts"] = arr });
+                            var distinct = msg["distinct"]?.GetValue<bool>() == true;
+                            var counts = Search.AccountCounts(db, distinct);
+                            var arr = new JsonArray(counts.Select(a => (JsonNode)new JsonObject { ["name"] = a.Name, ["count"] = a.Count }).ToArray());
+                            // Avec les doublons regroupés, un mail présent dans deux comptes ne compte qu'une fois au total
+                            var total = distinct ? Search.CountDistinct(db) : counts.Sum(a => a.Count);
+                            Send(new JsonObject { ["id"] = id, ["ok"] = true, ["accounts"] = arr, ["total"] = total });
                             break;
                         }
                         case "status":
@@ -138,6 +142,9 @@ public static class NativeHost
             AttachOnly = msg["attachOnly"]?.GetValue<bool>() == true,
             Sort = (msg["sort"]?.GetValue<string>()) switch { "relevance" => SortMode.Pertinence, "old" => SortMode.DateAsc, _ => SortMode.DateDesc },
             Limit = Math.Clamp(msg["limit"]?.GetValue<int>() ?? 300, 1, 500),
+            Scope = Enum.TryParse<SearchScope>(msg["scope"]?.GetValue<string>(), true, out var sc) ? sc : SearchScope.Tout,
+            Dedupe = msg["dedupe"]?.GetValue<bool>() != false,
+            HideTrash = msg["hideTrash"]?.GetValue<bool>() == true,
         };
 
         using var db = IndexDb.OpenRead(dbPath);
@@ -166,6 +173,7 @@ public static class NativeHost
                 ["attachNames"] = h.AttachNames.Length > 300 ? h.AttachNames[..300] : h.AttachNames,
                 ["inAttachment"] = h.InAttachment,
                 ["msgid"] = h.MessageId,
+                ["alsoIn"] = new JsonArray(h.AlsoIn.Take(8).Select(x => (JsonNode)x).ToArray()),
             };
             size += o.ToJsonString().Length;
             if (size > MaxOutgoing - 50_000) break; // marge sous la limite de 1 Mo
@@ -305,6 +313,7 @@ public static class NativeHost
         try
         {
             var res = Indexer.Run(dbPath, ThunderbirdProfile.LoadAccounts(profile), progress, ct, full);
+            if (res.FilesChanged > 0 || full) Log("index : " + res.Summary);
             Send(new JsonObject
             {
                 ["type"] = "indexed",

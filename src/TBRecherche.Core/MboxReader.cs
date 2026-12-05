@@ -106,6 +106,17 @@ public static class MboxReader
         return parser.ParseMessage(ct);
     }
 
+    /// <summary>En-têtes seuls (pas de corps ni de pièces jointes) : sert à recaler un dossier compacté.</summary>
+    public static MimeMessage ParseHeaders(FileStream fs, Slice s, CancellationToken ct = default)
+    {
+        var bound = new BoundStream(fs, s.BodyStart, s.End, leaveOpen: true);
+        var headers = new MimeParser(bound, MimeFormat.Entity).ParseHeaders(ct);
+        var msg = new MimeMessage();
+        msg.Headers.Clear();
+        foreach (var h in headers) msg.Headers.Add(h);
+        return msg;
+    }
+
     public static MimeMessage LoadAt(string path, long start)
     {
         using var fs = MailStore.OpenShared(path);

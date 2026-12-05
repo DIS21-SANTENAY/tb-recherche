@@ -50,6 +50,7 @@ public partial class MainWindow : Window
         };
         PeriodList.SelectedIndex = 0;
         BuildHelp();
+        LoadSettings();
 
         debounce.Tick += (_, _) => { debounce.Stop(); _ = RunSearch(); };
         previewDelay.Tick += (_, _) => LoadSelected();
@@ -151,12 +152,14 @@ public partial class MainWindow : Window
         try
         {
             using var db = IndexDb.OpenRead(dbPath);
-            var counts = Search.AccountCounts(db);
+            // Doublons regroupés : on compte les mails différents, pas les copies
+            var distinct = DedupeBox.IsChecked == true;
+            var counts = Search.AccountCounts(db, distinct);
             items.Add(new AccountItem
             {
                 Name = null,
                 Label = "Tous les comptes",
-                CountText = counts.Sum(c => c.Count).ToString("N0"),
+                CountText = (distinct ? Search.CountDistinct(db) : counts.Sum(c => c.Count)).ToString("N0"),
                 DotBrush = (Brush)FindResource("SideInk"),
             });
             items.AddRange(counts.Select(c => new AccountItem
@@ -189,6 +192,9 @@ public partial class MainWindow : Window
             Text = SearchBox.Text,
             Account = (AccountList.SelectedItem as AccountItem)?.Name,
             AttachOnly = AttachOnly.IsChecked == true,
+            Scope = CurrentScope(),
+            Dedupe = DedupeBox.IsChecked == true,
+            HideTrash = HideTrashBox.IsChecked == true,
             Sort = SortRelevance.IsChecked == true ? SortMode.Pertinence : SortOld.IsChecked == true ? SortMode.DateAsc : SortMode.DateDesc,
             Limit = 500,
         };
@@ -309,7 +315,92 @@ public partial class MainWindow : Window
         SearchBox.Focus();
     }
 
-    void Filter_Changed(object sender, RoutedEventArgs e) => _ = RunSearch();
+    void Filter_Changed(object sender, RoutedEventArgs e)
+    {
+        SaveSettings();
+        _ = RunSearch();
+    }
+
+    void Scope_Changed(object sender, RoutedEventArgs e)
+    {
+        SaveSettings();
+        _ = RunSearch();
+    }
+
+    /// <summary>Doublons regroupés ou non : les compteurs des comptes changent aussi.</summary>
+    void Options_Changed(object sender, RoutedEventArgs e)
+    {
+        if (loading) return;
+        SaveSettings();
+        RefreshAccounts();
+        _ = RunSearch();
+    }
+
+    SearchScope CurrentScope()
+    {
+        foreach (var rb in FindScopeButtons())
+            if (rb.IsChecked == true && Enum.TryParse<SearchScope>(rb.Tag as string, out var s)) return s;
+        return SearchScope.Tout;
+    }
+
+    IEnumerable<RadioButton> FindScopeButtons() =>
+        ((Panel)ScopeAll.Parent).Children.OfType<RadioButton>();
+
+    /// <summary>Clic sur l'adresse de l'expéditeur : tous ses mails.</summary>
+    void Sender_Click(object sender, MouseButtonEventArgs e)
+    {
+        var addr = PvFromAddr.Text.Trim();
+        if (addr.Length == 0) return;
+        ScopeAll.IsChecked = true;
+        SearchBox.Text = $"de:\"{addr}\"";
+        SearchBox.CaretIndex = SearchBox.Text.Length;
+        SearchBox.Focus();
+    }
+
+    // ---------- Réglages mémorisés ----------
+
+    sealed class Settings
+    {
+        public string Scope { get; set; } = "Tout";
+        public bool Dedupe { get; set; } = true;
+        public bool HideTrash { get; set; }
+        public bool AttachOnly { get; set; }
+        public string Sort { get; set; } = "recent";
+    }
+
+    string SettingsPath => Path.Combine(Path.GetDirectoryName(dbPath)!, "reglages.json");
+
+    void LoadSettings()
+    {
+        Settings s;
+        try { s = System.Text.Json.JsonSerializer.Deserialize<Settings>(File.ReadAllText(SettingsPath)) ?? new(); }
+        catch { s = new(); }
+        foreach (var rb in FindScopeButtons()) rb.IsChecked = (rb.Tag as string) == s.Scope;
+        if (FindScopeButtons().All(rb => rb.IsChecked != true)) ScopeAll.IsChecked = true;
+        DedupeBox.IsChecked = s.Dedupe;
+        HideTrashBox.IsChecked = s.HideTrash;
+        AttachOnly.IsChecked = s.AttachOnly;
+        (s.Sort switch { "relevance" => SortRelevance, "old" => SortOld, _ => SortRecent }).IsChecked = true;
+    }
+
+    void SaveSettings()
+    {
+        if (loading) return;
+        try
+        {
+            var s = new Settings
+            {
+                Scope = CurrentScope().ToString(),
+                Dedupe = DedupeBox.IsChecked == true,
+                HideTrash = HideTrashBox.IsChecked == true,
+                AttachOnly = AttachOnly.IsChecked == true,
+                Sort = SortRelevance.IsChecked == true ? "relevance" : SortOld.IsChecked == true ? "old" : "recent",
+            };
+            Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
+            File.WriteAllText(SettingsPath, System.Text.Json.JsonSerializer.Serialize(s));
+        }
+        catch { }
+    }
 
     void Period_Changed(object sender, SelectionChangedEventArgs e)
     {
@@ -375,6 +466,9 @@ public partial class MainWindow : Window
         var cc = MessageExtract.FormatAddresses(msg.Cc);
         PvTo.Text = "À  " + (to.Length > 0 ? to : "(non renseigné)") + (cc.Length > 0 ? "     Cc  " + cc : "");
         PvTo.ToolTip = PvTo.Text;
+        PvAlsoIn.Text = hit.AlsoIn.Count > 0 ? "Aussi dans : " + string.Join(", ", hit.AlsoIn) : "";
+        PvAlsoIn.ToolTip = PvAlsoIn.Text;
+        PvAlsoIn.Visibility = hit.AlsoIn.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         PvAttachments.ItemsSource = BuildChips(hit.Id, msg, null);
         RemoteButton.Visibility = Visibility.Collapsed;

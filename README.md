@@ -12,16 +12,27 @@ Les résultats s'affichent pendant la frappe, en quelques millisecondes, même s
 
 - **Le texte des pièces jointes est cherché** : PDF, Word, Excel, PowerPoint, OpenDocument, texte, CSV, HTML, RTF. La carte du résultat indique « dans une PJ » et la pièce jointe concernée est encadrée dans le message.
 - **Une seule recherche pour tous les comptes** et tous les dossiers, avec un filtre par compte, par période ou « avec pièce jointe ».
+- **On choisit où chercher** : tout, l'expéditeur, les destinataires, l'objet, le texte du mail ou les pièces jointes.
+- **Un mail = un résultat** : les copies d'un même mail (dossier « All Mail » de Gmail ou Proton, « Tous les messages », libellés) sont regroupées, avec la mention « +1 copie ».
+- **Corbeille et spam masquables** d'un clic, et les réglages sont retenus d'une fois sur l'autre.
 - **Les mots cherchés sont surlignés** dans la liste et dans le mail.
 - **Le mail s'affiche comme dans Thunderbird**, en HTML, mais sans scripts et sans images distantes (pixels de suivi) tant qu'on ne les a pas autorisées pour ce message.
 - **Un clic ouvre le vrai message dans Thunderbird** pour répondre, transférer ou classer.
 - **Deux façons de s'en servir** : l'application Windows, ou un onglet directement dans Thunderbird grâce à l'extension.
 
-## Chercher dans le contenu des pièces jointes
+## Choisir où chercher
 
-Le préfixe `contenu:` limite la recherche au texte des pièces jointes. Ici, le numéro SIRET n'apparaît dans aucun mail : il est dans la facture PDF et dans le devis PDF.
+Sous la zone de recherche, « Chercher dans » précise ce que sont les mots tapés. Avec **Expéditeur**, « lefevre » ne trouve que les mails envoyés par Lefèvre, et plus ceux qui le citent dans leur texte. Un clic sur l'adresse de l'expéditeur, dans le volet de lecture, affiche tous ses mails.
 
-![Recherche « contenu:siret » : la facture et le devis sont trouvés grâce au texte de leurs PDF](docs/captures/contenu-des-pj.png)
+![« lefevre » cherché dans l'expéditeur seulement](docs/captures/chercher-dans-expediteur.png)
+
+Avec **Pièces jointes**, seuls le nom et le texte des pièces jointes comptent. Ici, le numéro SIRET n'apparaît dans aucun mail : il est dans la facture PDF et dans le devis PDF.
+
+![« siret » cherché dans les pièces jointes : la facture et le devis sont trouvés grâce au texte de leurs PDF](docs/captures/contenu-des-pj.png)
+
+## Doublons regroupés
+
+Gmail et Proton Mail (par Proton Bridge) rangent chaque mail à deux endroits au moins : dans son dossier et dans « All Mail » ou « Tous les messages », parfois aussi dans un libellé. Sans précaution, un mail apparaît en double ou en triple. TB Recherche regroupe les copies d'un même mail (même identifiant Message-ID) en un seul résultat, montré dans son vrai dossier, avec « +1 copie » sur la carte et « Aussi dans : All Mail » dans le volet de lecture. L'interrupteur « Regrouper les doublons » permet de revoir toutes les copies.
 
 ## Dans Thunderbird
 
@@ -65,6 +76,8 @@ Tous les mots sont obligatoires et cherchés en début de mot, sans tenir compte
 | `contenu:siret` | uniquement dans le texte des pièces jointes |
 | `dossier:douanes` | limite à un dossier |
 
+Les boutons « Chercher dans » font la même chose que ces préfixes, pour tous les mots tapés à la fois.
+
 Raccourcis : Ctrl+F pour revenir à la recherche, flèches haut et bas pour parcourir les résultats, Entrée ou double-clic pour ouvrir dans Thunderbird, Échap pour effacer.
 
 ## Comment ça marche
@@ -88,7 +101,7 @@ flowchart TD
 2. **Découpage des mails.** Chaque fichier mbox est découpé en messages par un lecteur maison (Thunderbird récent écrit des séparateurs que les bibliothèques courantes ne reconnaissent pas). Pour chaque message, l'index retient sa position dans le fichier : rien n'est copié.
 3. **Texte des pièces jointes.** Le texte des PDF (PdfPig) et des documents Office ou OpenDocument est extrait en mémoire, jusqu'à 25 Mo par fichier et 80 pages par PDF.
 4. **Index plein texte.** Expéditeur, destinataires, objet, corps, noms et contenu des pièces jointes sont indexés dans SQLite FTS5, en mode « sans contenu » : l'index sait où sont les mots, il ne garde pas une copie des mails. Environ 110 Mo pour 37 000 messages.
-5. **Mise à jour incrémentale.** Au démarrage puis toutes les 5 minutes, seuls les dossiers modifiés sont relus.
+5. **Mise à jour incrémentale.** Au démarrage puis toutes les 5 minutes, seuls les dossiers modifiés sont relus. Quand Thunderbird compacte un dossier (après des suppressions) ou que Proton Bridge le réécrit, les mails ne changent pas, seule leur position dans le fichier bouge : TB Recherche relit alors leurs en-têtes et les recale, sans réanalyser le texte des pièces jointes.
 6. **Affichage.** Le message choisi est relu directement dans le fichier mbox à sa position, puis affiché dans un cadre isolé (WebView2), scripts bloqués.
 7. **Extension.** Elle dialogue avec `TBRecherche.exe` par le « native messaging » de Thunderbird. L'application et l'extension partagent le même index ; un verrou empêche deux indexations simultanées.
 

@@ -33,7 +33,7 @@ switch (cmd)
             last.Restart();
             Console.WriteLine($"  {p.FilesDone}/{p.FilesTotal} fichiers, {p.BytesDone / 1048576} / {p.BytesTotal / 1048576} Mo, {p.Messages} messages");
         }), full: rest.Contains("--full"));
-        Console.WriteLine($"Terminé en {res.Elapsed:mm\\:ss} : {res.FilesSeen} fichiers vus, {res.FilesChanged} traités, {res.FilesRemoved} retirés, +{res.MessagesAdded} / -{res.MessagesRemoved} messages");
+        Console.WriteLine($"Terminé en {res.Elapsed:mm\\:ss} : {res.FilesSeen} fichiers vus, {res.FilesChanged} traités ({res.FilesRemapped} recalés), {res.FilesRemoved} retirés, +{res.MessagesAdded} / -{res.MessagesRemoved} messages, {res.MessagesMoved} recalés");
         foreach (var w in res.Warnings) Console.WriteLine("  ! " + w);
         using var db = IndexDb.OpenRead(dbPath);
         var (m, f) = Search.Stats(db);
@@ -44,12 +44,20 @@ switch (cmd)
     case "search":
     {
         using var db = IndexDb.OpenRead(dbPath);
-        var q = new SearchQuery { Text = string.Join(" ", rest.Skip(1)), Limit = 20, Sort = SortMode.Pertinence };
+        // Options de test : --copies (sans regroupement des doublons), --sans-corbeille, --dans=expediteur|destinataires|objet|texte|piecesjointes
+        var words = rest.Skip(1).Where(a => !a.StartsWith("--")).ToList();
+        var dans = rest.FirstOrDefault(a => a.StartsWith("--dans="))?["--dans=".Length..];
+        var q = new SearchQuery
+        {
+            Text = string.Join(" ", words), Limit = 20, Sort = SortMode.Pertinence,
+            Dedupe = !rest.Contains("--copies"), HideTrash = rest.Contains("--sans-corbeille"),
+            Scope = Enum.TryParse<SearchScope>(dans, true, out var sc) ? sc : SearchScope.Tout,
+        };
         var sw = Stopwatch.StartNew();
         var hits = Search.Run(db, q, out var parsed);
         Console.WriteLine($"FTS : {parsed.Fts}   ({hits.Count} résultats en {sw.ElapsedMilliseconds} ms)");
         foreach (var h in hits)
-            Console.WriteLine($"  #{h.Id} {h.DateText} | {Trunc(h.Sender, 35)} | {Trunc(h.Subject, 60)} | {h.Account}/{h.Folder}{(h.InAttachment ? "  [PJ]" : "")}");
+            Console.WriteLine($"  #{h.Id} {h.DateText} | {Trunc(h.Sender, 35)} | {Trunc(h.Subject, 60)} | {h.Account}/{h.Folder}{(h.InAttachment ? "  [PJ]" : "")}{(h.AlsoIn.Count > 0 ? "  aussi : " + string.Join(", ", h.AlsoIn) : "")}");
         break;
     }
 

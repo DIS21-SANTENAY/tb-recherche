@@ -317,6 +317,26 @@ for i in range(3):
         s = subj if i == 0 else ("Re: " + subj if i == 1 else subj + " (suite)")
         add(box, frm, [ME], s, ago(days, random.randint(7, 19), random.randint(0, 59)), ["Bonjour,", txt, "Cordialement,"], [frm[0]], html=(i != 2))
 
+# ---------- copies et corbeille, comme chez Gmail et Proton ----------
+
+# "All Mail" répète chaque mail du compte : c'est ce qui produisait des doublons, voire des triplons
+ROOT1 = "ImapMail/imap.domaine-des-tilleuls.example/"
+ALL = ROOT1 + "All Mail"
+for box in [b for b in list(mailboxes) if b.startswith(ROOT1)]:
+    for when, raw in mailboxes[box]:
+        mailboxes.setdefault(ALL, []).append((when, raw))
+
+# Un spam en corbeille, daté de l'an 8496 pour rester en tête de liste
+spam = EmailMessage(policy=policy.SMTP)
+spam["From"] = '"Service Photos" <alerte@photos-cloud.example>'
+spam["To"] = f'"{ME[0]}" <{ME[1]}>'
+spam["Subject"] = "ALERTE : suppression de vos photos ce soir"
+spam["Date"] = "Sat, 09 Jun 8496 10:01:00 +0000"
+spam["Message-ID"] = "<alerte-8496@photos-cloud.example>"
+spam["Received"] = "from mx.example (mx.example [192.0.2.1]) by imap.domaine-des-tilleuls.example; " + format_datetime(ago(2, 3, 12))
+spam.set_content("Votre espace est plein : vos photos seront supprimées ce soir.")
+mailboxes.setdefault(ROOT1 + "Trash", []).append((ago(2, 3, 12), spam.as_bytes()))
+
 # ---------- écriture du profil ----------
 
 if os.path.isdir(OUT) and os.listdir(OUT):

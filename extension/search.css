@@ -83,6 +83,15 @@ button { font: inherit; cursor: pointer; }
 
 /* ---------- Zone principale ---------- */
 main { display: flex; flex-direction: column; min-width: 0; position: relative; }
+/* Choix « Chercher dans » */
+.scope { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 2px 18px 10px; font-size: 12px; }
+.scope .muted { margin: 0 4px 0 2px; }
+.scope button { border: 1px solid var(--border); background: var(--surface); color: var(--ink2); border-radius: 13px; padding: 4px 11px; font: inherit; cursor: pointer; }
+.scope button:hover { border-color: var(--border-strong); }
+.scope button.on { background: var(--accent-soft); border-color: #EBC3CD; color: var(--accent); }
+.copies { background: #F1EFEC; color: var(--ink2); border-radius: 5px; padding: 1px 6px; font-size: 11px; white-space: nowrap; }
+.link { cursor: pointer; }
+.link:hover { color: var(--accent); text-decoration: underline; }
 header { display: flex; align-items: center; gap: 10px; padding: 10px 16px 6px; }
 .search {
   flex: 1; max-width: 860px; height: 40px; display: flex; align-items: center; gap: 10px; padding: 0 8px 0 14px;

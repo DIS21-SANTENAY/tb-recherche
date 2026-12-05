@@ -61,6 +61,13 @@ public static class MessageExtract
         return 0;
     }
 
+    /// <summary>
+    /// Clé d'un message pour le retrouver dans l'index après un compactage : mêmes valeurs que les
+    /// colonnes msgid, date et subject de la table messages.
+    /// </summary>
+    public static string MatchKey(MimeMessage msg) => MatchKey(msg.MessageId ?? "", SortDate(msg), msg.Subject ?? "");
+    public static string MatchKey(string msgid, long date, string subject) => $"{msgid}\u0001{date}\u0001{subject}";
+
     public static string FormatAddresses(InternetAddressList list) =>
         string.Join(", ", list.Mailboxes.Select(m =>
             string.IsNullOrWhiteSpace(m.Name) ? m.Address : $"{m.Name} <{m.Address}>"));

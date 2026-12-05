@@ -28,6 +28,14 @@
       <span>Avec pièce jointe</span>
       <input type="checkbox" id="attachOnly"><i></i>
     </label>
+    <label class="switch" title="Un seul résultat par mail, même s'il est rangé dans plusieurs dossiers (All Mail, Tous les messages, libellés)">
+      <span>Regrouper les doublons</span>
+      <input type="checkbox" id="dedupe" checked><i></i>
+    </label>
+    <label class="switch" title="Ignore les dossiers Corbeille, Trash, Indésirables, Spam et Junk">
+      <span>Masquer corbeille et spam</span>
+      <input type="checkbox" id="hideTrash"><i></i>
+    </label>
 
     <div class="index-card">
       <div class="index-title"><span id="indexDot" class="dot"></span>Index</div>
@@ -51,6 +59,16 @@
       </div>
       <button id="helpBtn" class="ghost">Astuces</button>
     </header>
+
+    <div class="scope" id="scope">
+      <span class="muted">Chercher dans</span>
+      <button data-scope="Tout" class="on">Tout</button>
+      <button data-scope="Expediteur">Expéditeur</button>
+      <button data-scope="Destinataires">Destinataires</button>
+      <button data-scope="Objet">Objet</button>
+      <button data-scope="Texte">Texte du mail</button>
+      <button data-scope="PiecesJointes">Pièces jointes</button>
+    </div>
 
     <div id="help" class="help" hidden>
       <b>Rechercher efficacement</b>
@@ -118,10 +136,11 @@
             <h1 id="rSubject"></h1>
             <div class="from">
               <div id="rAvatar" class="avatar big"></div>
-              <div class="from-txt"><b id="rFromName"></b><span id="rFromAddr" class="muted"></span></div>
+              <div class="from-txt"><b id="rFromName"></b><span id="rFromAddr" class="muted link" title="Chercher tous les mails de cette adresse"></span></div>
               <span id="rDate" class="muted small"></span>
             </div>
             <div id="rTo" class="to"></div>
+            <div id="rAlsoIn" class="to muted" hidden></div>
             <div id="rAtts" class="atts"></div>
             <div id="rNote" class="note" hidden></div>
           </div>

@@ -188,6 +188,7 @@ const state = {
   account: null,
   period: 0,
   sort: "date",
+  scope: "Tout",
   hits: [],
   terms: [],
   selected: -1,
@@ -223,8 +224,8 @@ function renderPeriods() {
 
 async function loadAccounts() {
   try {
-    const r = await call("accounts");
-    const total = r.accounts.reduce((s, a) => s + a.count, 0);
+    const r = await call("accounts", { distinct: $("dedupe").checked });
+    const total = r.total ?? r.accounts.reduce((s, a) => s + a.count, 0);
     const items = [{ name: null, label: "Tous les comptes", count: total, color: "#E6E7EA" },
       ...r.accounts.map(a => ({ name: a.name, label: a.name, count: a.count, color: colorFor("compte:" + a.name) }))];
     $("accounts").innerHTML = items.map(a =>
@@ -250,13 +251,66 @@ $("periods").addEventListener("click", e => {
   runSearch();
 });
 
-for (const id of ["from", "to", "attachOnly"]) $(id).addEventListener("change", () => runSearch());
+for (const id of ["from", "to", "attachOnly", "hideTrash"]) $(id).addEventListener("change", () => { saveSettings(); runSearch(); });
+// Doublons regroupés ou non : les compteurs des comptes changent aussi
+$("dedupe").addEventListener("change", () => { saveSettings(); loadAccounts(); runSearch(); });
+
+$("scope").addEventListener("click", e => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  setScope(b.dataset.scope);
+  saveSettings();
+  runSearch();
+});
+
+function setScope(scope) {
+  state.scope = scope;
+  for (const x of $("scope").querySelectorAll("button")) x.classList.toggle("on", x.dataset.scope === scope);
+}
+
+// Clic sur l'adresse de l'expéditeur : tous ses mails
+$("rFromAddr").addEventListener("click", () => {
+  const addr = $("rFromAddr").textContent.trim();
+  if (!addr) return;
+  setScope("Tout");
+  $("q").value = 'de:"' + addr + '"';
+  $("clear").hidden = false;
+  saveSettings();
+  runSearch();
+});
+
+// ---------- Réglages mémorisés (propres à ce poste) ----------
+
+const SETTINGS_KEY = "tbr-reglages";
+
+function loadSettings() {
+  let s = {};
+  try { s = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"); } catch { }
+  setScope(s.scope || "Tout");
+  $("dedupe").checked = s.dedupe !== false;
+  $("hideTrash").checked = !!s.hideTrash;
+  $("attachOnly").checked = !!s.attachOnly;
+  state.sort = s.sort || "date";
+  for (const x of $("sort").children) x.classList.toggle("on", x.dataset.sort === state.sort);
+}
+
+function saveSettings() {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({
+      scope: state.scope, dedupe: $("dedupe").checked, hideTrash: $("hideTrash").checked,
+      attachOnly: $("attachOnly").checked, sort: state.sort,
+    }));
+  } catch { }
+}
+
+loadSettings();
 
 $("sort").addEventListener("click", e => {
   const b = e.target.closest("button");
   if (!b) return;
   state.sort = b.dataset.sort;
   for (const x of $("sort").children) x.classList.toggle("on", x === b);
+  saveSettings();
   runSearch();
 });
 
@@ -291,6 +345,7 @@ async function runSearch() {
     const r = await call("search", {
       text: $("q").value, account: state.account, from: range.from, to: range.to,
       attachOnly: $("attachOnly").checked, sort: state.sort, limit: 300,
+      scope: state.scope, dedupe: $("dedupe").checked, hideTrash: $("hideTrash").checked,
     });
     if (seq !== searchSeq) return;
     state.hits = r.hits;
@@ -330,6 +385,7 @@ function renderResults(r) {
         <div class="meta">
           <span class="pill"><i style="background:${colorFor("compte:" + h.account)}"></i>${esc(h.account)}</span>
           <span class="folder">${esc(folder)}</span>
+          ${h.alsoIn && h.alsoIn.length ? `<span class="copies" title="${esc("Aussi dans : " + h.alsoIn.join(", "))}">+${h.alsoIn.length} ${h.alsoIn.length > 1 ? "copies" : "copie"}</span>` : ""}
           ${h.inAttachment ? '<span class="in-pj">dans une PJ</span>' : ""}
           ${h.attach > 0 ? '<span class="clip" title="Pièces jointes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5l-7.8 7.8a5 5 0 0 1-7.1-7.1l8.1-8.1a3.3 3.3 0 0 1 4.7 4.7l-8 8a1.6 1.6 0 0 1-2.3-2.3l7.3-7.3"/></svg></span>' : ""}
         </div>
@@ -414,6 +470,10 @@ function renderReader(hit, r) {
   const to = "À  " + (r.to || "(non renseigné)") + (r.cc ? "     Cc  " + r.cc : "");
   $("rTo").textContent = to;
   $("rTo").title = to;
+  const also = hit.alsoIn || [];
+  $("rAlsoIn").hidden = also.length === 0;
+  $("rAlsoIn").textContent = also.length ? "Aussi dans : " + also.join(", ") : "";
+  $("rAlsoIn").title = $("rAlsoIn").textContent;
   $("remoteBtn").hidden = !(r.hasRemote && !state.remoteAllowed.has(hit.id));
   $("rNote").hidden = !r.trimmed;
   $("rNote").textContent = r.trimmed ? "Message volumineux : les images intégrées ne sont pas affichées dans l'aperçu. Ouvrez-le dans Thunderbird pour tout voir." : "";

@@ -87,6 +87,12 @@
 
                         <TextBlock Text="Filtres" Margin="10,22,0,4" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource SideMuted}"/>
                         <CheckBox x:Name="AttachOnly" Style="{StaticResource Switch}" Content="Avec pièce jointe" Checked="Filter_Changed" Unchecked="Filter_Changed"/>
+                        <CheckBox x:Name="DedupeBox" Style="{StaticResource Switch}" Content="Regrouper les doublons" IsChecked="True"
+                                  Checked="Options_Changed" Unchecked="Options_Changed"
+                                  ToolTip="Un seul résultat par mail, même s'il est rangé dans plusieurs dossiers (All Mail, Tous les messages, libellés)"/>
+                        <CheckBox x:Name="HideTrashBox" Style="{StaticResource Switch}" Content="Masquer corbeille et spam"
+                                  Checked="Filter_Changed" Unchecked="Filter_Changed"
+                                  ToolTip="Ignore les dossiers Corbeille, Trash, Indésirables, Spam et Junk"/>
                     </StackPanel>
                 </ScrollViewer>
             </DockPanel>
@@ -96,6 +102,7 @@
         <Grid Grid.Column="1">
             <Grid.RowDefinitions>
                 <RowDefinition Height="56"/>
+                <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
 
@@ -170,8 +177,19 @@
                 </Popup>
             </Grid>
 
+            <!-- Où chercher les mots saisis -->
+            <WrapPanel Grid.Row="1" Margin="18,2,8,10" VerticalAlignment="Center">
+                <TextBlock Text="Chercher dans" Foreground="{StaticResource Muted}" FontSize="12" VerticalAlignment="Center" Margin="2,0,10,0"/>
+                <RadioButton x:Name="ScopeAll" Style="{StaticResource Chip}" GroupName="scope" Tag="Tout" Content="Tout" IsChecked="True" Checked="Scope_Changed"/>
+                <RadioButton Style="{StaticResource Chip}" GroupName="scope" Tag="Expediteur" Content="Expéditeur" Checked="Scope_Changed"/>
+                <RadioButton Style="{StaticResource Chip}" GroupName="scope" Tag="Destinataires" Content="Destinataires" Checked="Scope_Changed"/>
+                <RadioButton Style="{StaticResource Chip}" GroupName="scope" Tag="Objet" Content="Objet" Checked="Scope_Changed"/>
+                <RadioButton Style="{StaticResource Chip}" GroupName="scope" Tag="Texte" Content="Texte du mail" Checked="Scope_Changed"/>
+                <RadioButton Style="{StaticResource Chip}" GroupName="scope" Tag="PiecesJointes" Content="Pièces jointes" Checked="Scope_Changed"/>
+            </WrapPanel>
+
             <!-- Corps : liste + lecture -->
-            <Grid Grid.Row="1">
+            <Grid Grid.Row="2">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="440" MinWidth="330" MaxWidth="700"/>
                     <ColumnDefinition Width="8"/>
@@ -253,6 +271,10 @@
                                                        TextTrimming="CharacterEllipsis" TextWrapping="Wrap" MaxHeight="34" LineHeight="17"/>
                                             <DockPanel Margin="0,8,0,0">
                                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                                    <Border Background="#F1EFEC" CornerRadius="5" Padding="6,1" Margin="6,0,0,0"
+                                                            Visibility="{Binding CopiesVisibility}" ToolTip="{Binding CopiesTip}">
+                                                        <TextBlock Text="{Binding CopiesText}" FontSize="11" Foreground="{StaticResource Ink2}"/>
+                                                    </Border>
                                                     <Border Background="{StaticResource AccentSoft}" CornerRadius="5" Padding="6,1" Margin="6,0,0,0"
                                                             Visibility="{Binding InAttachmentVisibility}">
                                                         <TextBlock Text="dans une PJ" FontSize="11" Foreground="{StaticResource Accent}" FontWeight="SemiBold"/>
@@ -342,11 +364,13 @@
                                 </Border>
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                     <TextBlock x:Name="PvFromName" FontSize="14.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                                    <TextBlock x:Name="PvFromAddr" FontSize="12.5" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock x:Name="PvFromAddr" FontSize="12.5" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis"
+                                               Cursor="Hand" MouseLeftButtonUp="Sender_Click" ToolTip="Chercher tous les mails de cette adresse"/>
                                 </StackPanel>
                                 <TextBlock x:Name="PvDate" Grid.Column="2" FontSize="12.5" Foreground="{StaticResource Muted}" VerticalAlignment="Top" Margin="12,3,0,0"/>
                             </Grid>
                             <TextBlock x:Name="PvTo" Margin="54,8,0,0" FontSize="12.5" Foreground="{StaticResource Ink2}" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock x:Name="PvAlsoIn" Margin="54,4,0,0" FontSize="12" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis" Visibility="Collapsed"/>
 
                             <ItemsControl x:Name="PvAttachments" Margin="0,14,0,0">
                                 <ItemsControl.ItemsPanel>

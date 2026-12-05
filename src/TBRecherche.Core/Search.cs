@@ -6,6 +6,9 @@ namespace TBRecherche.Core;
 
 public enum SortMode { Pertinence, DateDesc, DateAsc }
 
+/// <summary>Où chercher les mots saisis sans préfixe (de:, objet:...).</summary>
+public enum SearchScope { Tout, Expediteur, Destinataires, Objet, Texte, PiecesJointes }
+
 public sealed class SearchQuery
 {
     public string Text = "";
@@ -15,6 +18,11 @@ public sealed class SearchQuery
     public bool AttachOnly;
     public SortMode Sort = SortMode.DateDesc;
     public int Limit = 1000;
+    public SearchScope Scope = SearchScope.Tout;
+    /// <summary>Un seul résultat par mail (même Message-ID) : All Mail, Tous les messages, libellés...</summary>
+    public bool Dedupe = true;
+    /// <summary>Exclut les dossiers Corbeille et Indésirables.</summary>
+    public bool HideTrash;
 }
 
 public sealed class SearchHit
@@ -35,6 +43,8 @@ public sealed class SearchHit
     public bool Maildir { get; init; }
     /// <summary>Un des termes cherchés figure dans le texte d'une pièce jointe.</summary>
     public bool InAttachment { get; set; }
+    /// <summary>Autres emplacements du même mail, regroupés par la déduplication ("Compte / Dossier").</summary>
+    public List<string> AlsoIn { get; } = new();
     public string DateText => Date == DateTime.MinValue ? "" : Date.ToString("dd/MM/yyyy HH:mm");
 }
 
@@ -63,8 +73,18 @@ public static class Search
     ///   "phrase exacte" ; -exclure ; OU entre deux termes ;
     ///   de: a: objet: corps: pj: (nom de PJ) contenu: (texte des PJ) ; dossier: filtre sur le dossier.
     /// </summary>
-    public static ParsedQuery Parse(string input)
+    public static ParsedQuery Parse(string input, SearchScope scope = SearchScope.Tout)
     {
+        // Colonnes visées par les mots sans préfixe, selon le choix « Chercher dans »
+        string? scopeCol = scope switch
+        {
+            SearchScope.Expediteur => "sender",
+            SearchScope.Destinataires => "recipients",
+            SearchScope.Objet => "subject",
+            SearchScope.Texte => "body",
+            SearchScope.PiecesJointes => "{attachments attachtext}",
+            _ => null,
+        };
         var pos = new List<string>();
         var neg = new List<string>();
         var hl = new List<string>();
@@ -95,6 +115,7 @@ public static class Search
                 phrase = null;
             }
 
+            col ??= scopeCol;
             var text = (phrase ?? word ?? "").Trim();
             var clean = Tokens(text);
             if (clean.Count == 0) continue;
@@ -105,7 +126,7 @@ public static class Search
 
             if (m.Groups["neg"].Success) { neg.Add(expr); continue; }
             hl.AddRange(phrase != null ? new[] { string.Join(" ", clean) } : clean);
-            if (col is null or "attachtext" && clean.All(t => t.Length >= 3)) probe.Add("attachtext : " + phraseExpr);
+            if (col is null or "attachtext" or "{attachments attachtext}" && clean.All(t => t.Length >= 3)) probe.Add("attachtext : " + phraseExpr);
 
             if (pendingOr && pos.Count > 0) pos[^1] = "(" + pos[^1] + " OR " + expr + ")";
             else pos.Add(expr);
@@ -135,7 +156,7 @@ public static class Search
 
     public static List<SearchHit> Run(IndexDb db, SearchQuery q, out ParsedQuery parsed, CancellationToken ct = default)
     {
-        parsed = Parse(q.Text);
+        parsed = Parse(q.Text, q.Scope);
         var sql = new StringBuilder("""
             SELECT m.id, m.date, m.sender, m.recipients, m.subject, f.account, f.folder, m.attach, m.attach_names,
                    f.path, m.offset, f.maildir, m.snippet, m.msgid
@@ -159,6 +180,7 @@ public static class Search
         if (q.From is { } d1) { where.Add("m.date >= $d1"); p.Add(("$d1", new DateTimeOffset(d1.Date).ToUnixTimeSeconds())); }
         if (q.To is { } d2) { where.Add("m.date < $d2"); p.Add(("$d2", new DateTimeOffset(d2.Date.AddDays(1)).ToUnixTimeSeconds())); }
         if (q.AttachOnly) where.Add("m.attach > 0");
+        if (q.HideTrash) where.Add("NOT (" + TrashSql("f.folder") + ")");
 
         if (where.Count > 0) sql.Append(" WHERE ").Append(string.Join(" AND ", where));
         sql.Append(q.Sort switch
@@ -168,7 +190,8 @@ public static class Search
             _ => " ORDER BY m.date DESC",
         });
         sql.Append(" LIMIT $lim");
-        p.Add(("$lim", q.Limit));
+        // Les copies d'un même mail occupent plusieurs lignes : on en lit davantage avant de les regrouper
+        p.Add(("$lim", q.Dedupe ? Math.Min(q.Limit * 4, 8000) : q.Limit));
 
         var hits = new List<SearchHit>();
         using (var c = db.Cmd(sql.ToString(), p.ToArray()))
@@ -200,8 +223,70 @@ public static class Search
         }
 
         ct.ThrowIfCancellationRequested();
+        if (q.Dedupe) hits = Dedupe(hits, q.Limit);
         MarkAttachmentHits(db, hits, parsed, ct);
         return hits;
+    }
+
+    // ---------- Doublons et dossiers particuliers ----------
+
+    // Dossiers qui répètent des mails rangés ailleurs (Gmail, Proton Bridge, Outlook...)
+    static readonly HashSet<string> Aggregate = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "All Mail", "Tous les messages", "Tous les mails", "Important", "Starred", "Suivis", "Messages suivis",
+    };
+    static readonly string[] TrashNames =
+    {
+        "trash", "corbeille", "deleted items", "deleted messages", "éléments supprimés", "Éléments supprimés",
+        "spam", "junk", "junk e-mail", "indésirables", "courrier indésirable", "pourriel", "bulk mail",
+    };
+
+    static string LastSegment(string folder)
+    {
+        var i = folder.LastIndexOf('/');
+        return i < 0 ? folder : folder[(i + 1)..];
+    }
+
+    public static bool IsTrash(string folder) =>
+        TrashNames.Any(n => LastSegment(folder).Equals(n, StringComparison.OrdinalIgnoreCase));
+
+    static string TrashSql(string col) => string.Join(" OR ", TrashNames.Select(n =>
+    {
+        var v = n.Replace("'", "''");
+        return $"lower({col}) = '{v}' OR lower({col}) LIKE '%/{v}'";
+    }));
+
+    /// <summary>0 = vrai dossier, 1 = corbeille ou indésirables, 2 = dossier qui répète les autres.</summary>
+    public static int FolderRank(string folder)
+    {
+        if (Aggregate.Contains(LastSegment(folder)) || folder.StartsWith("Labels/", StringComparison.OrdinalIgnoreCase)) return 2;
+        return IsTrash(folder) ? 1 : 0;
+    }
+
+    /// <summary>
+    /// Un résultat par mail : les copies (même Message-ID) sont regroupées à la place de la première,
+    /// représentées par la copie rangée dans le « vrai » dossier, et listées dans AlsoIn.
+    /// </summary>
+    static List<SearchHit> Dedupe(List<SearchHit> hits, int limit)
+    {
+        var groups = new List<List<SearchHit>>();
+        var byId = new Dictionary<string, List<SearchHit>>(StringComparer.Ordinal);
+        foreach (var h in hits)
+        {
+            if (h.MessageId.Length > 0 && byId.TryGetValue(h.MessageId, out var g)) { g.Add(h); continue; }
+            g = new List<SearchHit> { h };
+            if (h.MessageId.Length > 0) byId[h.MessageId] = g;
+            groups.Add(g);
+        }
+        var result = new List<SearchHit>(Math.Min(groups.Count, limit));
+        foreach (var g in groups.Take(limit))
+        {
+            var best = g.OrderBy(x => FolderRank(x.Folder)).First();
+            foreach (var x in g)
+                if (!ReferenceEquals(x, best)) best.AlsoIn.Add(x.Account == best.Account ? x.Folder : x.Account + " / " + x.Folder);
+            result.Add(best);
+        }
+        return result;
     }
 
     /// <summary>Repère les résultats dont une pièce jointe contient un des termes (affiché « trouvé dans une PJ »).</summary>
@@ -227,14 +312,21 @@ public static class Search
         catch { }
     }
 
-    public static List<AccountCount> AccountCounts(IndexDb db)
+    /// <param name="distinct">Compter les mails différents (copies regroupées) plutôt que les copies.</param>
+    public static List<AccountCount> AccountCounts(IndexDb db, bool distinct = false)
     {
         var l = new List<AccountCount>();
-        using var c = db.Cmd("SELECT f.account, count(m.id) FROM files f LEFT JOIN messages m ON m.file_id = f.id GROUP BY f.account ORDER BY f.account");
+        using var c = db.Cmd(distinct
+            ? "SELECT f.account, count(DISTINCT CASE WHEN m.msgid <> '' THEN m.msgid ELSE 'id' || m.id END) FROM files f LEFT JOIN messages m ON m.file_id = f.id GROUP BY f.account ORDER BY f.account"
+            : "SELECT f.account, count(m.id) FROM files f LEFT JOIN messages m ON m.file_id = f.id GROUP BY f.account ORDER BY f.account");
         using var r = c.ExecuteReader();
         while (r.Read()) l.Add(new AccountCount(r.GetString(0), r.GetInt64(1)));
         return l;
     }
+
+    /// <summary>Nombre de mails différents, toutes copies regroupées.</summary>
+    public static long CountDistinct(IndexDb db) =>
+        (long)db.Scalar("SELECT count(DISTINCT CASE WHEN msgid <> '' THEN msgid ELSE 'id' || id END) FROM messages")!;
 
     public static (long Messages, long Files) Stats(IndexDb db) =>
         ((long)db.Scalar("SELECT count(*) FROM messages")!, (long)db.Scalar("SELECT count(*) FROM files")!);
